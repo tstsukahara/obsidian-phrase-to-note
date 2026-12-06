@@ -4,7 +4,6 @@ import { getUiLanguage } from './utils';
 const messages = {
   en: {
     command: 'Create note from selection',
-    settingHeading: 'Phrase to Note',
     folderName: 'New note folder',
     folderDescription: 'Vault-relative folder. Leave empty to create notes in the vault root.',
     folderPlaceholder: 'e.g. Notes/Phrases',
@@ -36,7 +35,6 @@ const messages = {
   },
   ja: {
     command: '選択範囲からノートを作成',
-    settingHeading: 'Phrase to Note',
     folderName: '新規ノートの保存先',
     folderDescription: 'Vaultからの相対フォルダーです。空欄の場合はVault直下に作成します。',
     folderPlaceholder: '例: Notes/Phrases',

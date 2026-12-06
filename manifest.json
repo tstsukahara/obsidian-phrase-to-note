@@ -1,7 +1,7 @@
 {
   "id": "phrase-to-note",
   "name": "Phrase to Note",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minAppVersion": "1.8.7",
   "description": "Create notes from selected phrases and link them to their source.",
   "author": "tstsukahara",
