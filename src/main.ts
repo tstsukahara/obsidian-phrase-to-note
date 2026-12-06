@@ -1,5 +1,6 @@
 import {
   App,
+  ButtonComponent,
   Editor,
   EditorPosition,
   FileSystemAdapter,
@@ -11,6 +12,7 @@ import {
   Plugin,
   PluginSettingTab,
   Setting,
+  SettingDefinitionRender,
   TAbstractFile,
   TFile,
   TFolder,
@@ -18,7 +20,7 @@ import {
 } from 'obsidian';
 import { t } from './i18n';
 import { renderNote } from './template';
-import { appendUniqueSource, hasInvalidTitle, normalizeFolderPath } from './utils';
+import { appendUniqueSource, hasInvalidTitle, isPlainRecord, normalizeFolderPath } from './utils';
 
 interface PhraseToNoteSettings {
   folder: string;
@@ -26,6 +28,7 @@ interface PhraseToNoteSettings {
 }
 
 type FileWatcherAdapter = FileSystemAdapter & { onFileChange?: (path: string) => void };
+type PhraseSettingDefinition = Omit<SettingDefinitionRender, 'render'> & { render: (setting: Setting) => void };
 
 const DEFAULT_SETTINGS: PhraseToNoteSettings = {
   folder: '',
@@ -66,7 +69,12 @@ export default class PhraseToNotePlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const stored: unknown = await this.loadData();
+    const data = isPlainRecord(stored) ? stored : {};
+    this.settings = {
+      folder: typeof data.folder === 'string' ? data.folder : DEFAULT_SETTINGS.folder,
+      templatePath: typeof data.templatePath === 'string' ? data.templatePath : DEFAULT_SETTINGS.templatePath,
+    };
   }
 
   async saveSettings(): Promise<void> {
@@ -180,7 +188,7 @@ export default class PhraseToNotePlugin extends Plugin {
     if (!created) {
       try {
         const sourceLink = this.getSourceLink(sourceFile, target.path);
-        await this.app.fileManager.processFrontMatter(target, (frontmatter) => {
+        await this.app.fileManager.processFrontMatter(target, (frontmatter: Record<string, unknown>) => {
           frontmatter.source = appendUniqueSource(frontmatter.source, sourceLink);
         });
       } catch (error) {
@@ -350,14 +358,37 @@ class PhraseToNoteSettingTab extends PluginSettingTab {
     super(app, plugin);
   }
 
+  getSettingDefinitions(): PhraseSettingDefinition[] {
+    return [
+      {
+        name: t('folderName'),
+        desc: t('folderDescription'),
+        render: (setting) => this.renderFolderSetting(setting),
+      },
+      {
+        name: t('templateName'),
+        desc: this.plugin.settings.templatePath || t('templateDescription'),
+        render: (setting) => this.renderTemplateSetting(setting),
+      },
+    ];
+  }
+
+  // Obsidian versions before 1.13 render these same settings imperatively.
   display(): void {
+    this.renderLegacySettings();
+  }
+
+  private renderLegacySettings(): void {
     const { containerEl } = this;
     containerEl.empty();
-    containerEl.createEl('h2', { text: t('settingHeading') });
+    for (const { name, desc, render } of this.getSettingDefinitions()) {
+      const setting = new Setting(containerEl).setName(name).setDesc(desc ?? '');
+      render(setting);
+    }
+  }
 
-    new Setting(containerEl)
-      .setName(t('folderName'))
-      .setDesc(t('folderDescription'))
+  private renderFolderSetting(setting: Setting): void {
+    setting
       .addText((text) => {
         text.setPlaceholder(t('folderPlaceholder'))
           .setValue(this.plugin.settings.folder)
@@ -366,25 +397,27 @@ class PhraseToNoteSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           });
       });
+  }
 
+  private renderTemplateSetting(setting: Setting): void {
     const templatePath = this.plugin.settings.templatePath;
-    new Setting(containerEl)
-      .setName(t('templateName'))
-      .setDesc(templatePath || t('templateDescription'))
+    let clearButton: ButtonComponent | undefined;
+    const setTemplate = async (path: string) => {
+      this.plugin.settings.templatePath = path;
+      await this.plugin.saveSettings();
+      setting.setDesc(path || t('templateDescription'));
+      clearButton?.setDisabled(!path);
+    };
+    setting
       .addButton((button) => {
         button.setButtonText(t('chooseTemplate')).onClick(() => {
-          new TemplatePicker(this.app, (file) => this.setTemplate(file.path)).open();
+          new TemplatePicker(this.app, (file) => setTemplate(file.path)).open();
         });
       })
       .addButton((button) => {
-        button.setButtonText(t('clearTemplate')).setDisabled(!templatePath).onClick(() => this.setTemplate(''));
+        clearButton = button;
+        button.setButtonText(t('clearTemplate')).setDisabled(!templatePath).onClick(() => setTemplate(''));
       });
-  }
-
-  private async setTemplate(path: string): Promise<void> {
-    this.plugin.settings.templatePath = path;
-    await this.plugin.saveSettings();
-    this.display();
   }
 }
 

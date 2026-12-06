@@ -1,4 +1,4 @@
-const INVALID_FILENAME_CHARACTERS = /[\\/:*?"<>|#^\[\]\u0000-\u001f]/;
+const INVALID_FILENAME_CHARACTERS = '\\/:*?"<>|#^[]';
 
 export function getUiLanguage(language: string): 'ja' | 'en' {
   return language.toLowerCase().startsWith('ja') ? 'ja' : 'en';
@@ -12,7 +12,11 @@ export function hasInvalidTitle(title: string): boolean {
     || trimmedTitle === '..'
     || /[. ]$/.test(title)
     || windowsReservedName.test(title)
-    || INVALID_FILENAME_CHARACTERS.test(title);
+    || Array.from(title).some((char) => char.charCodeAt(0) < 32 || INVALID_FILENAME_CHARACTERS.includes(char));
+}
+
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }
 
 export function normalizeFolderPath(folder: string): string {
@@ -32,13 +36,14 @@ export function yamlString(value: string): string {
   return JSON.stringify(value);
 }
 
-export function appendUniqueSource(current: unknown, sourceLink: string): unknown {
+export function appendUniqueSource(current: unknown, sourceLink: string): string | readonly unknown[] {
   if (current === undefined || current === null || current === '') return sourceLink;
   if (typeof current === 'string') {
     return current === sourceLink ? current : [current, sourceLink];
   }
   if (Array.isArray(current)) {
-    return current.includes(sourceLink) ? current : [...current, sourceLink];
+    const sources: readonly unknown[] = current;
+    return sources.includes(sourceLink) ? sources : [...sources, sourceLink];
   }
-  return [String(current), sourceLink];
+  return [current, sourceLink];
 }

@@ -1,5 +1,5 @@
 import { getFrontMatterInfo, moment, parseYaml, stringifyYaml } from 'obsidian';
-import { appendUniqueSource } from './utils';
+import { appendUniqueSource, isPlainRecord } from './utils';
 
 export function renderNote(
   title: string,
@@ -7,10 +7,10 @@ export function renderNote(
   sourceLink: string,
   template?: string,
 ): string {
-  const now = moment();
+  const now = moment.utc().local();
   const renderText = (text: string): string => text.replace(
     /\{\{\s*(?:(title|selection)\s*|(date|time)(?:\s*:\s*([^{}\r\n]+?))?\s*)\}\}/g,
-    (_match, textVariable, dateVariable, format) => {
+    (_match: string, textVariable?: string, dateVariable?: string, format?: string) => {
       if (textVariable === 'title') return title;
       if (textVariable === 'selection') return selection;
       return now.format(format ?? (dateVariable === 'date' ? 'YYYY-MM-DD' : 'HH:mm'));
@@ -23,7 +23,7 @@ export function renderNote(
     const info = getFrontMatterInfo(template);
     if (info.exists) {
       const parsed: unknown = parseYaml(info.frontmatter) ?? {};
-      if (!isMapping(parsed)) throw new Error('Template frontmatter must contain a mapping.');
+      if (!isPlainRecord(parsed)) throw new Error('Template frontmatter must contain a mapping.');
       properties = parsed;
       renderPropertyValues(properties, renderText);
     }
@@ -32,10 +32,6 @@ export function renderNote(
 
   properties.source = appendUniqueSource(properties.source, sourceLink);
   return `---\n${stringifyYaml(properties).trimEnd()}\n---\n\n${body}`;
-}
-
-function isMapping(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }
 
 function renderPropertyValues(
@@ -48,6 +44,6 @@ function renderPropertyValues(
   visited.add(properties);
   for (const [key, value] of Object.entries(properties)) {
     if (typeof value === 'string') Reflect.set(properties, key, renderText(value));
-    else if (isMapping(value) || Array.isArray(value)) renderPropertyValues(value, renderText, visited);
+    else if (isPlainRecord(value) || Array.isArray(value)) renderPropertyValues(value, renderText, visited);
   }
 }
