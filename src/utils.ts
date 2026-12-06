@@ -21,7 +21,7 @@ export function normalizeFolderPath(folder: string): string {
   if (normalized.split('/').some((segment) => segment === '..' || segment === '.')) {
     throw new Error('Folder path must stay inside the vault.');
   }
-  return normalized;
+  return normalized.normalize('NFC');
 }
 
 export function escapeWikiLinkText(text: string): string {
@@ -33,12 +33,12 @@ export function yamlString(value: string): string {
 }
 
 export function appendUniqueSource(current: unknown, sourceLink: string): unknown {
+  if (current === undefined || current === null || current === '') return sourceLink;
   if (typeof current === 'string') {
     return current === sourceLink ? current : [current, sourceLink];
   }
   if (Array.isArray(current)) {
     return current.includes(sourceLink) ? current : [...current, sourceLink];
   }
-  if (current === undefined || current === null || current === '') return sourceLink;
   return [String(current), sourceLink];
 }

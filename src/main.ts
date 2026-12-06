@@ -2,9 +2,12 @@ import {
   App,
   Editor,
   EditorPosition,
+  FileSystemAdapter,
+  FuzzySuggestModal,
   MarkdownView,
   Modal,
   Notice,
+  Platform,
   Plugin,
   PluginSettingTab,
   Setting,
@@ -14,14 +17,19 @@ import {
   normalizePath,
 } from 'obsidian';
 import { t } from './i18n';
-import { appendUniqueSource, escapeWikiLinkText, hasInvalidTitle, normalizeFolderPath } from './utils';
+import { renderNote } from './template';
+import { appendUniqueSource, hasInvalidTitle, normalizeFolderPath } from './utils';
 
 interface PhraseToNoteSettings {
   folder: string;
+  templatePath: string;
 }
+
+type FileWatcherAdapter = FileSystemAdapter & { onFileChange?: (path: string) => void };
 
 const DEFAULT_SETTINGS: PhraseToNoteSettings = {
   folder: '',
+  templatePath: '',
 };
 
 export default class PhraseToNotePlugin extends Plugin {
@@ -43,8 +51,13 @@ export default class PhraseToNotePlugin extends Plugin {
 
         const from = editor.getCursor('from');
         const to = editor.getCursor('to');
-        new TitleModal(this.app, selectedText, (title) => {
-          void this.createFromSelection(editor, sourceFile, from, to, selectedText, title);
+        const sourceView = view instanceof MarkdownView ? view : this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (!sourceView || sourceView.editor !== editor || sourceView.file?.path !== sourceFile.path) {
+          new Notice(t('noSelection'));
+          return;
+        }
+        new TitleModal(this.app, selectedText, (title) => this.getDestinationPath(title, sourceFile.path), (title) => {
+          void this.createFromSelection(editor, sourceView, sourceFile, from, to, selectedText, title);
         }).open();
       },
     });
@@ -62,6 +75,7 @@ export default class PhraseToNotePlugin extends Plugin {
 
   private async createFromSelection(
     editor: Editor,
+    sourceView: MarkdownView,
     sourceFile: TFile,
     from: EditorPosition,
     to: EditorPosition,
@@ -73,50 +87,179 @@ export default class PhraseToNotePlugin extends Plugin {
       return;
     }
 
-    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (activeView?.editor !== editor || activeView.file?.path !== sourceFile.path || editor.getRange(from, to) !== originalText) {
+    const sourceMatches = () => sourceView.leaf.view === sourceView
+      && sourceView.file === sourceFile
+      && sourceView.editor === editor
+      && editor.getRange(from, to) === originalText;
+
+    if (!sourceMatches()) {
       new Notice(t('sourceChanged'));
       return;
     }
 
+    const vault = this.app.vault;
     let target: TFile;
+    let created = false;
     try {
       const folder = normalizeFolderPath(this.settings.folder);
       if (folder.split('/').filter(Boolean).some(hasInvalidTitle)) {
         throw new Error('Invalid folder name.');
       }
-      await this.ensureFolder(folder);
-
       const targetPath = normalizePath(`${folder ? `${folder}/` : ''}${title}.md`);
-      const targetPathEntry: TAbstractFile | null = this.app.vault.getAbstractFileByPath(targetPath);
+      const targetPathEntry = vault.getAbstractFileByPath(targetPath) ?? await this.findDecomposedEntry(targetPath);
       if (targetPathEntry && !(targetPathEntry instanceof TFile)) {
         throw new Error('A folder already uses the selected note path.');
       }
 
-      target = targetPathEntry instanceof TFile
-        ? targetPathEntry
-        : this.app.metadataCache.getFirstLinkpathDest(title, sourceFile.path)
-          ?? await this.app.vault.create(targetPath, `${originalText}\n`);
-    } catch {
+      const existing = targetPathEntry ?? this.app.metadataCache.getFirstLinkpathDest(title, sourceFile.path);
+      if (existing instanceof TFile && existing.extension === 'md') {
+        if (existing.path === this.settings.templatePath) {
+          new Notice(t('templateIsDestination'), 8000);
+          return;
+        }
+        target = existing;
+      } else {
+        const sourceLink = this.getSourceLink(sourceFile, targetPath);
+        let content: string;
+        try {
+          const templatePath = this.settings.templatePath;
+          const templateFile = templatePath ? vault.getAbstractFileByPath(templatePath) : null;
+          if (templatePath && (!(templateFile instanceof TFile) || templateFile.extension !== 'md')) {
+            new Notice(t('templateNotFound'), 8000);
+            return;
+          }
+          const template = templateFile instanceof TFile ? await vault.cachedRead(templateFile) : undefined;
+          content = renderNote(title, originalText, sourceLink, template);
+        } catch (error) {
+          console.error('Phrase to Note: could not read or render the template.', error);
+          new Notice(t('cannotApplyTemplate'), 8000);
+          return;
+        }
+        if (!sourceMatches()) {
+          new Notice(t('sourceChanged'));
+          return;
+        }
+        await this.ensureFolder(folder);
+        const file = await vault.create(targetPath, content)
+          ?? await this.findDecomposedEntry(targetPath)
+          ?? await this.waitForEntry(targetPath);
+        if (!(file instanceof TFile)) {
+          new Notice(t('cannotFindCreatedNote'), 8000);
+          return;
+        }
+        target = file;
+        created = true;
+      }
+    } catch (error) {
+      console.error('Phrase to Note: could not prepare the destination.', error);
       new Notice(t('cannotCreate'));
       return;
     }
 
-    const sourceLink = `[[${sourceFile.path.replace(/\.md$/i, '')}]]`;
-    try {
-      await this.app.fileManager.processFrontMatter(target, (frontmatter) => {
-        frontmatter.source = appendUniqueSource(frontmatter.source, sourceLink);
-      });
-    } catch {
-      new Notice(t('cannotUpdateSource'));
+    if (!sourceMatches()) {
+      new Notice(t('sourceChanged'));
       return;
     }
 
-    const targetLink = target.path.replace(/\.md$/i, '');
-    const displayText = escapeWikiLinkText(originalText);
-    editor.setSelection(from, to);
-    editor.replaceSelection(`[[${targetLink}|${displayText}]]`);
-    new Notice(t('create'));
+    let linkSaved = false;
+    try {
+      const targetLink = this.app.fileManager.generateMarkdownLink(target, sourceFile.path, '', originalText);
+      editor.replaceRange(targetLink, from, to);
+      const start = editor.posToOffset(from);
+      if (editor.getValue().slice(start, start + targetLink.length) !== targetLink) {
+        throw new Error('The editor did not apply the replacement.');
+      }
+      await sourceView.save();
+      linkSaved = true;
+    } catch (error) {
+      console.error('Phrase to Note: could not save the link in the source note.', error);
+      new Notice(t('cannotSaveSource'), 8000);
+    }
+
+    let sourceUpdateFailed = false;
+    if (!created) {
+      try {
+        const sourceLink = this.getSourceLink(sourceFile, target.path);
+        await this.app.fileManager.processFrontMatter(target, (frontmatter) => {
+          frontmatter.source = appendUniqueSource(frontmatter.source, sourceLink);
+        });
+      } catch (error) {
+        sourceUpdateFailed = true;
+        console.error('Phrase to Note: could not update the source property.', error);
+        new Notice(t('cannotUpdateSource'), 8000);
+      }
+    }
+
+    // If the user navigated during the write, leave their current tab intact.
+    const leaf = sourceView.leaf.view === sourceView && sourceView.file === sourceFile
+      ? sourceView.leaf
+      : this.app.workspace.getLeaf('tab');
+    try {
+      await leaf.openFile(target, { active: true });
+      this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    } catch (error) {
+      console.error('Phrase to Note: could not open the destination.', error);
+      new Notice(t('cannotOpenNote'), 8000);
+      return;
+    }
+    if (linkSaved && !sourceUpdateFailed) new Notice(t(created ? 'created' : 'linked'));
+  }
+
+  private getSourceLink(file: TFile, destinationPath: string): string {
+    return `[[${this.app.metadataCache.fileToLinktext(file, destinationPath, true)}]]`;
+  }
+
+  private async findDecomposedEntry(path: string): Promise<TAbstractFile | null> {
+    if (!Platform.isMacOS || !(this.app.vault.adapter instanceof FileSystemAdapter)) return null;
+
+    const adapter: FileWatcherAdapter = this.app.vault.adapter;
+    const nameStart = path.lastIndexOf('/') + 1;
+    const rawPath = path.slice(0, nameStart) + path.slice(nameStart).normalize('NFD');
+    if (rawPath === path || typeof adapter.onFileChange !== 'function' || !await adapter.exists(rawPath, true)) {
+      return null;
+    }
+
+    // Some macOS volumes only accept the decomposed spelling after creation.
+    // The file watcher maps that disk name to Obsidian's normalized vault path.
+    const vaultPrefix = adapter.getBasePath().replace(/\/+$/, '') + '/';
+    const absolutePath = adapter.getFullPath(rawPath);
+    if (!absolutePath.startsWith(vaultPrefix)) return null;
+
+    adapter.onFileChange(absolutePath.slice(vaultPrefix.length));
+    const entry = await this.waitForEntry(path);
+    if (!entry) throw new Error('Obsidian could not index the existing decomposed path.');
+    return entry;
+  }
+
+  private async waitForEntry(path: string): Promise<TAbstractFile | null> {
+    const { vault } = this.app;
+    const existing = vault.getAbstractFileByPath(path);
+    if (existing) return existing;
+
+    return new Promise((resolve) => {
+      const finish = (file: TAbstractFile | null) => {
+        window.clearTimeout(timeout);
+        vault.offref(listener);
+        resolve(file);
+      };
+      const listener = vault.on('create', (file) => {
+        if (file.path === path) finish(file);
+      });
+      const timeout = window.setTimeout(() => finish(null), 5000);
+    });
+  }
+
+  private getDestinationPath(title: string, sourcePath: string): string {
+    try {
+      const folder = normalizeFolderPath(this.settings.folder);
+      const targetPath = normalizePath(`${folder ? `${folder}/` : ''}${title}.md`);
+      const targetAtDestination = this.app.vault.getAbstractFileByPath(targetPath);
+      if (targetAtDestination instanceof TFile) return targetAtDestination.path;
+      return this.app.metadataCache.getFirstLinkpathDest(title, sourcePath)?.path ?? targetPath;
+    } catch {
+      const folder = this.settings.folder.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^\/+|\/+$/g, '');
+      return `${folder ? `${folder}/` : ''}${title}.md`;
+    }
   }
 
   private async ensureFolder(path: string): Promise<void> {
@@ -124,10 +267,11 @@ export default class PhraseToNotePlugin extends Plugin {
     let currentPath = '';
     for (const segment of path.split('/')) {
       currentPath = currentPath ? `${currentPath}/${segment}` : segment;
-      const existing = this.app.vault.getAbstractFileByPath(currentPath);
+      const existing = this.app.vault.getAbstractFileByPath(currentPath) ?? await this.findDecomposedEntry(currentPath);
       if (existing instanceof TFolder) continue;
       if (existing) throw new Error('A file already uses the selected folder path.');
-      await this.app.vault.createFolder(currentPath);
+      const folder = await this.app.vault.createFolder(currentPath) ?? await this.findDecomposedEntry(currentPath);
+      if (!(folder instanceof TFolder)) throw new Error('Obsidian could not index the destination folder.');
     }
   }
 }
@@ -135,11 +279,13 @@ export default class PhraseToNotePlugin extends Plugin {
 class TitleModal extends Modal {
   private title = '';
   private warningEl!: HTMLElement;
+  private destinationEl!: HTMLElement;
   private createButton!: HTMLButtonElement;
 
   constructor(
     app: App,
     initialTitle: string,
+    private readonly getDestinationPath: (title: string) => string,
     private readonly onCreate: (title: string) => void,
   ) {
     super(app);
@@ -159,11 +305,13 @@ class TitleModal extends Modal {
           .onChange((value) => {
             this.title = value;
             this.updateValidation();
+            this.updateDestination();
           });
         text.inputEl.focus();
         text.inputEl.select();
       });
 
+    this.destinationEl = contentEl.createEl('p', { cls: 'phrase-to-note-destination' });
     this.warningEl = contentEl.createEl('p', { cls: 'mod-warning', text: t('invalidTitle') });
     const buttons = contentEl.createDiv({ cls: 'modal-button-container' });
     buttons.createEl('button', { text: t('cancel') }).addEventListener('click', () => this.close());
@@ -175,6 +323,7 @@ class TitleModal extends Modal {
       this.onCreate(title);
     });
     this.updateValidation();
+    this.updateDestination();
   }
 
   onClose(): void {
@@ -188,6 +337,11 @@ class TitleModal extends Modal {
       this.warningEl.setAttribute('aria-hidden', String(!invalid));
     }
     if (this.createButton) this.createButton.disabled = invalid;
+  }
+
+  private updateDestination(): void {
+    if (!this.destinationEl) return;
+    this.destinationEl.setText(`${t('destinationLabel')}: ${this.getDestinationPath(this.title)}`);
   }
 }
 
@@ -212,5 +366,44 @@ class PhraseToNoteSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           });
       });
+
+    const templatePath = this.plugin.settings.templatePath;
+    new Setting(containerEl)
+      .setName(t('templateName'))
+      .setDesc(templatePath || t('templateDescription'))
+      .addButton((button) => {
+        button.setButtonText(t('chooseTemplate')).onClick(() => {
+          new TemplatePicker(this.app, (file) => this.setTemplate(file.path)).open();
+        });
+      })
+      .addButton((button) => {
+        button.setButtonText(t('clearTemplate')).setDisabled(!templatePath).onClick(() => this.setTemplate(''));
+      });
+  }
+
+  private async setTemplate(path: string): Promise<void> {
+    this.plugin.settings.templatePath = path;
+    await this.plugin.saveSettings();
+    this.display();
+  }
+}
+
+class TemplatePicker extends FuzzySuggestModal<TFile> {
+  constructor(app: App, private readonly selectTemplate: (file: TFile) => Promise<void>) {
+    super(app);
+    this.setPlaceholder(t('templatePlaceholder'));
+    this.emptyStateText = t('templateNoMatches');
+  }
+
+  getItems(): TFile[] {
+    return this.app.vault.getMarkdownFiles();
+  }
+
+  getItemText(file: TFile): string {
+    return file.path;
+  }
+
+  onChooseItem(file: TFile): void {
+    void this.selectTemplate(file);
   }
 }
