@@ -1,0 +1,8 @@
+{
+  "id": "phrase-to-note",
+  "name": "Phrase to Note",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Create notes from selected phrases and link them to their source.",
+  "isDesktopOnly": false
+}
