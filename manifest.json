@@ -4,5 +4,7 @@
   "version": "0.1.0",
   "minAppVersion": "1.5.0",
   "description": "Create notes from selected phrases and link them to their source.",
+  "author": "tstsukahara",
+  "authorUrl": "https://github.com/tstsukahara",
   "isDesktopOnly": false
 }
