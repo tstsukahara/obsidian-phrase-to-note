@@ -95,7 +95,8 @@ export default class PhraseToNotePlugin extends Plugin {
 
       target = targetPathEntry instanceof TFile
         ? targetPathEntry
-        : this.app.metadataCache.getFirstLinkpathDest(title, sourceFile.path) ?? await this.app.vault.create(targetPath, '');
+        : this.app.metadataCache.getFirstLinkpathDest(title, sourceFile.path)
+          ?? await this.app.vault.create(targetPath, `${originalText}\n`);
     } catch {
       new Notice(t('cannotCreate'));
       return;
@@ -182,7 +183,10 @@ class TitleModal extends Modal {
 
   private updateValidation(): void {
     const invalid = hasInvalidTitle(this.title);
-    this.warningEl?.toggleClass('is-hidden', !invalid);
+    if (this.warningEl) {
+      this.warningEl.style.display = invalid ? '' : 'none';
+      this.warningEl.setAttribute('aria-hidden', String(!invalid));
+    }
     if (this.createButton) this.createButton.disabled = invalid;
   }
 }
