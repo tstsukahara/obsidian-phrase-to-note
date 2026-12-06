@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Verify release archive
+        run: |
+          VERSION=$(node -p "require('./manifest.json').version")
+          ARCHIVE="phrase-to-note-${VERSION}.zip"
+          unzip -t "$ARCHIVE"
+          unzip -p "$ARCHIVE" main.js | cmp - main.js
+          unzip -p "$ARCHIVE" manifest.json | cmp - manifest.json
