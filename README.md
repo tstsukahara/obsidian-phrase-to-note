@@ -2,6 +2,8 @@
 
 Create a note from text selected in an Obsidian editor. The selected text becomes a link to the new note, and the new note records its source in the `source` property.
 
+![Select a phrase, create a linked note, and check its source link.](images/phrase-to-note-demo.gif)
+
 ## Use
 
 1. Select text in an editor.
