@@ -1,6 +1,6 @@
 {
   "name": "obsidian-phrase-to-note",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Create Obsidian notes from selected phrases.",
   "scripts": {
